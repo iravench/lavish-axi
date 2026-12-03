@@ -974,6 +974,25 @@ test("overflow menu offers publishing an ht-ml.app link via a share dialog", asy
   assert.match(html, /id="sharePasswordResult"/);
 });
 
+test("chrome page ships a hidden image lightbox dialog with a circular close button", async () => {
+  const html = createChromeHtml({ key: "abc", file: "/tmp/artifact.html" });
+  const css = await chromeCssSource();
+
+  assert.match(
+    html,
+    /<div class="image-lightbox" id="imageLightbox" role="dialog" aria-modal="true" aria-label="Full-size image" hidden>/,
+  );
+  assert.match(
+    html,
+    /<button class="image-lightbox-close" id="imageLightboxClose" type="button" aria-label="Close image"><svg [^>]*viewBox="0 0 10 10"[^>]*><path d="M1 1L9 9M9 1L1 9" stroke="currentColor"/,
+  );
+  assert.match(html, /<img class="image-lightbox-image" id="imageLightboxImage" alt="">/);
+  // The codebase has no global [hidden] rule: without its own, the overlay shows at boot.
+  assert.match(css, /\.image-lightbox\[hidden\]\{display:none;?\}/);
+  assert.match(css, /\.image-lightbox\{[^}]*z-index:80;/);
+  assert.match(css, /\.bubble-attachment-open\{[^}]*cursor:zoom-in/);
+});
+
 test("the share dialog hands back the site id alongside the update key it tells the user to keep", async () => {
   // The dialog's own copy points at `share --site <id> --update-key <key>`, so withholding the
   // site id would leave guessing it out of the URL as the user's only route.

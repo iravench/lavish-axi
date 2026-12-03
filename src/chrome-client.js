@@ -191,6 +191,9 @@ const whiteboardOverlay = /** @type {HTMLDivElement} */ (document.getElementById
 const whiteboardFrame = /** @type {HTMLIFrameElement} */ (document.getElementById("whiteboardFrame"));
 const whiteboardCloseButton = /** @type {HTMLButtonElement} */ (document.getElementById("whiteboardClose"));
 const whiteboardError = /** @type {HTMLDivElement} */ (document.getElementById("whiteboardError"));
+const imageLightbox = /** @type {HTMLDivElement} */ (document.getElementById("imageLightbox"));
+const imageLightboxImage = /** @type {HTMLImageElement} */ (document.getElementById("imageLightboxImage"));
+const imageLightboxClose = /** @type {HTMLButtonElement} */ (document.getElementById("imageLightboxClose"));
 const artifactSrc = frame.dataset.artifactSrc || frame.getAttribute?.("data-artifact-src") || frame.src || "";
 
 const queued = loadQueuedPrompts();
@@ -739,7 +742,9 @@ const BUBBLE_THUMBNAIL_LIMIT = 4;
 // per-prompt cap is configurable (LAVISH_AXI_MAX_ATTACHMENTS_PER_PROMPT), so a note can
 // legitimately carry more than fit: the remainder collapses into a +N badge rather than being
 // dropped from the preview, which would make the queue look like it lost the extra images (W-A).
-function bubbleAttachmentsHtml(entry) {
+// A sent note's thumbnail sits in a native button that opens the image full size. A queued note's
+// stays a plain image, because a click anywhere on a queued note opens its editor.
+function bubbleAttachmentsHtml(entry, { openable = false } = {}) {
   const count = attachmentCount(entry);
   if (!count) return "";
   const hidden = count - BUBBLE_THUMBNAIL_LIMIT;
@@ -749,7 +754,7 @@ function bubbleAttachmentsHtml(entry) {
       .slice(0, BUBBLE_THUMBNAIL_LIMIT)
       .map((attachment) => {
         const alt = escapeHtml(attachment.name || "image");
-        return (
+        const image =
           '<img class="bubble-attachment" src="/api/' +
           encodeURIComponent(key) +
           "/attachments/" +
@@ -758,8 +763,10 @@ function bubbleAttachmentsHtml(entry) {
           alt +
           '" title="' +
           alt +
-          '">'
-        );
+          '">';
+        return openable
+          ? '<button type="button" class="bubble-attachment-open" aria-haspopup="dialog">' + image + "</button>"
+          : image;
       })
       .join("") +
     (hidden > 0
@@ -788,10 +795,51 @@ function replaceExpiredThumbnail(event) {
   expired.className = "bubble-attachment bubble-attachment-expired";
   expired.textContent = "Image expired";
   expired.title = String(image.alt || "image");
-  image.replaceWith(expired);
+  // The button around a sent thumbnail goes with it, so the placeholder opens nothing.
+  (image.closest?.(".bubble-attachment-open") || image).replaceWith(expired);
 }
 
 chatLog.addEventListener("error", replaceExpiredThumbnail, true);
+
+// The full-size view of a sent image is its thumbnail's own source. The thumbnail is a native
+// button, so Enter and Space arrive here as the same click a pointer makes.
+/** @type {HTMLElement | null} */
+let imageLightboxOpener = null;
+
+function openImageLightbox(opener) {
+  const thumbnail = /** @type {HTMLImageElement | null} */ (opener.querySelector(".bubble-attachment"));
+  if (!thumbnail) return;
+  imageLightboxImage.src = thumbnail.src;
+  imageLightboxImage.alt = thumbnail.alt;
+  imageLightboxOpener = opener;
+  imageLightbox.hidden = false;
+  imageLightboxClose.focus();
+}
+
+function closeImageLightbox() {
+  if (imageLightbox.hidden) return;
+  imageLightbox.hidden = true;
+  const opener = imageLightboxOpener;
+  imageLightboxOpener = null;
+  // A transcript sync may have rebuilt the bubble while the image was open.
+  if (opener && chatLog.contains(opener)) opener.focus();
+}
+
+chatLog.addEventListener("click", (event) => {
+  const target = /** @type {Element | null} */ (event.target);
+  const opener = /** @type {HTMLElement | null} */ (target?.closest?.(".bubble-attachment-open") || null);
+  if (opener) openImageLightbox(opener);
+});
+imageLightbox.addEventListener("click", (event) => {
+  if (event.target === imageLightbox) closeImageLightbox();
+});
+// The close button is the lightbox's only control, so Tab stays on it instead of reaching the page behind.
+imageLightbox.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  event.preventDefault();
+  imageLightboxClose.focus();
+});
+imageLightboxClose.onclick = closeImageLightbox;
 
 const UNSENT_OWNERSHIP_COPY =
   "Unsent answers stay in the tab or window where you entered them; taking over in another window does not bring them along.";
@@ -921,7 +969,7 @@ function chatBubbleHtml(entry) {
     "<small>You</small>" +
     anchorHtml(entry.anchor) +
     userBubbleTextHtml(entry, entry.text) +
-    bubbleAttachmentsHtml(entry) +
+    bubbleAttachmentsHtml(entry, { openable: true }) +
     receiptHtml(entry)
   );
 }
@@ -4716,7 +4764,9 @@ revisionsWrap.addEventListener("focusout", (event) => {
 whiteboardCloseButton.onclick = closeWhiteboard;
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
-    if (!whiteboardOverlay.hidden) {
+    if (!imageLightbox.hidden) {
+      closeImageLightbox();
+    } else if (!whiteboardOverlay.hidden) {
       closeWhiteboard();
     } else if (!shareDialog.hidden) {
       closeShareDialog();

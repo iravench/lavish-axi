@@ -360,6 +360,7 @@ async function createChromeHarness({
   element("whiteboardOverlay").hidden = true;
   element("layoutGateBypass").hidden = true;
   element("shareDialog").hidden = true;
+  element("imageLightbox").hidden = true;
   element("moreMenu").hidden = true;
   element("warningsDrawer").hidden = true;
   element("revisionsDrawer").hidden = true;
@@ -8301,6 +8302,166 @@ test("an unavailable transcript image becomes an explicit expired placeholder", 
   chrome.element("queuedLog").appendChild(queuedImage);
   chrome.element("queuedLog").dispatch("error", { target: queuedImage });
   assert.equal(chrome.element("queuedLog").children[0], queuedImage);
+});
+
+// ---- A sent image opens full size in a lightbox ----
+
+const SENT_IMAGE_ID = "a".repeat(64) + ".png";
+
+// `closest` for class selectors, walking `parentElement` the way the DOM does. The thumbnail click
+// is delegated from the transcript and asks only for a class.
+function closestByClass(node, selector) {
+  const wanted = String(selector).split(".").filter(Boolean);
+  for (let current = node; current; current = current.parentElement) {
+    const names = String(current.className || "").split(/\s+/);
+    if (wanted.every((name) => names.includes(name))) return current;
+  }
+  return null;
+}
+
+// The harness's innerHTML builds no child nodes, so a test that clicks a sent thumbnail mounts the
+// nodes a browser would parse from the bubble's own markup: the button and the image inside it.
+function mountSentThumbnail(chrome, bubble, id = "sent-thumbnail") {
+  const markup = bubble.innerHTML.match(
+    /<button type="button" class="bubble-attachment-open" aria-haspopup="dialog"><img class="bubble-attachment" src="([^"]+)" alt="([^"]*)"/,
+  );
+  assert.ok(markup, "a sent thumbnail renders inside a native button");
+  const button = chrome.element(`${id}-button`);
+  button.tagName = "BUTTON";
+  button.className = "bubble-attachment-open";
+  const image = chrome.element(`${id}-image`);
+  image.tagName = "IMG";
+  image.className = "bubble-attachment";
+  image.src = markup[1];
+  image.alt = markup[2];
+  button.appendChild(image);
+  bubble.appendChild(button);
+  for (const node of [button, image]) node.closest = (selector) => closestByClass(node, selector);
+  return { button, image };
+}
+
+function sentImageChrome(options = {}, attachments = [{ id: SENT_IMAGE_ID, name: "ref.png" }]) {
+  return createChromeHarness({
+    ...options,
+    sessionData: {
+      ...defaultSessionData,
+      initialChat: [{ role: "user", kind: "message", text: "See image", attachments }],
+    },
+  });
+}
+
+test("a sent image's thumbnail is a button that opens the image full size over the chrome", async () => {
+  const chrome = await sentImageChrome();
+  const [bubble] = chrome.element("chatLog").children;
+  const { image } = mountSentThumbnail(chrome, bubble);
+  const lightbox = chrome.element("imageLightbox");
+  assert.equal(lightbox.hidden, true);
+
+  chrome.element("chatLog").dispatch("click", { target: image });
+
+  assert.equal(lightbox.hidden, false);
+  assert.equal(chrome.element("imageLightboxImage").src, "/api/abc/attachments/" + SENT_IMAGE_ID);
+  assert.equal(chrome.element("imageLightboxImage").alt, "ref.png");
+  assert.equal(chrome.focusLog.at(-1), "imageLightboxClose", "focus moves into the lightbox");
+
+  // A click on a queued note opens its editor, so a queued thumbnail stays a plain image.
+  chrome.sendFrameMessage({
+    type: "lavish:queuePrompt",
+    prompt: { prompt: "", selector: "h1", tag: "annotation", text: "", attachments: [{ id: SENT_IMAGE_ID }] },
+  });
+  assert.match(chrome.element("queuedLog").innerHTML, /<img class="bubble-attachment"/);
+  assert.doesNotMatch(chrome.element("queuedLog").innerHTML, /bubble-attachment-open/);
+});
+
+test("the image lightbox closes from its backdrop, its close button, or Escape and returns focus", async () => {
+  const chrome = await sentImageChrome();
+  const [bubble] = chrome.element("chatLog").children;
+  const { button, image } = mountSentThumbnail(chrome, bubble);
+  const lightbox = chrome.element("imageLightbox");
+  const open = (target) => {
+    chrome.element("chatLog").dispatch("click", { target });
+    assert.equal(lightbox.hidden, false);
+  };
+
+  open(image);
+  // The image sits on the backdrop; only a click on the backdrop itself dismisses.
+  lightbox.dispatch("click", { target: chrome.element("imageLightboxImage") });
+  assert.equal(lightbox.hidden, false);
+  lightbox.dispatch("click", { target: lightbox });
+  assert.equal(lightbox.hidden, true);
+  assert.equal(chrome.focusLog.at(-1), button.id, "focus returns to the thumbnail that opened it");
+
+  // Enter and Space on the focused button reach the page as a click on the button itself.
+  open(button);
+  chrome.element("imageLightboxClose").click();
+  assert.equal(lightbox.hidden, true);
+  assert.equal(chrome.focusLog.at(-1), button.id);
+
+  open(button);
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+  assert.equal(lightbox.hidden, true);
+  assert.equal(chrome.focusLog.at(-1), button.id);
+});
+
+test("Tab stays on the image lightbox's close button while it is open", async () => {
+  const chrome = await sentImageChrome();
+  const [bubble] = chrome.element("chatLog").children;
+  const { image } = mountSentThumbnail(chrome, bubble);
+  chrome.element("chatLog").dispatch("click", { target: image });
+  chrome.element("chatInput").focus();
+
+  const event = {
+    key: "Tab",
+    shiftKey: true,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+  };
+  chrome.element("imageLightbox").dispatch("keydown", event);
+
+  assert.equal(event.defaultPrevented, true, "focus never walks into the page behind the lightbox");
+  assert.equal(chrome.focusLog.at(-1), "imageLightboxClose");
+});
+
+test("an expired image placeholder and the +N chip open nothing", async () => {
+  const attachments = Array.from({ length: 5 }, (_, i) => ({ id: String(i).repeat(64) + ".png", name: `i${i}.png` }));
+  const chrome = await sentImageChrome({}, attachments);
+  const chatLog = chrome.element("chatLog");
+  const [bubble] = chatLog.children;
+  const { button, image } = mountSentThumbnail(chrome, bubble);
+
+  chatLog.dispatch("error", { target: image });
+
+  // The placeholder takes the button's place, so no control is left behind around it.
+  const [expired] = bubble.children;
+  assert.equal(expired.textContent, "Image expired");
+  assert.equal(button.parentElement, null);
+  expired.closest = (selector) => closestByClass(expired, selector);
+  chatLog.dispatch("click", { target: expired });
+  assert.equal(chrome.element("imageLightbox").hidden, true);
+
+  assert.match(bubble.innerHTML, /class="bubble-attachment-more"[^>]*>\+1</);
+  const more = chrome.element("sent-more-chip");
+  more.className = "bubble-attachment-more";
+  bubble.appendChild(more);
+  more.closest = (selector) => closestByClass(more, selector);
+  chatLog.dispatch("click", { target: more });
+  assert.equal(chrome.element("imageLightbox").hidden, true);
+});
+
+test("Escape closes the image lightbox before it lowers the phone sheet", async () => {
+  const chrome = await sentImageChrome({ mobile: true });
+  chrome.element("panelHead").dispatch("click", {});
+  assert.equal(sheetState(chrome).open, true);
+  const [bubble] = chrome.element("chatLog").children;
+  const { image } = mountSentThumbnail(chrome, bubble);
+  chrome.element("chatLog").dispatch("click", { target: image });
+
+  chrome.dispatchDocumentKeydown({ key: "Escape" });
+
+  assert.equal(chrome.element("imageLightbox").hidden, true);
+  assert.equal(sheetState(chrome).open, true, "the sheet under the image stays up");
 });
 
 test("a synced transcript renders sent notes with anchors and thumbnails and never a user entry as html", async () => {
