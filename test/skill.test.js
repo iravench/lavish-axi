@@ -136,7 +136,9 @@ test("createSkillMarkdown runs this fork's lavish-axi from PATH, never npx", () 
   const md = createSkillMarkdown();
 
   assert.match(md, /`lavish-axi <html-file>`/);
-  assert.match(md, /lavish-axi` on PATH/);
+  assert.match(md, /lavish-axi` on PATH, installed globally from the fork/);
+  assert.match(md, /npm pack github:iravench\/lavish-axi && npm i -g \.\/lavish-axi-\*\.tgz/);
+  assert.doesNotMatch(md, /wrapper/);
   assert.match(md, /follow-up command starting with `lavish-axi`, run it as is/);
   assert.match(md, /Never run `npx -y lavish-axi`/);
   assert.doesNotMatch(md, /- `npx/);

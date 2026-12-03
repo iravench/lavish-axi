@@ -61,7 +61,7 @@ Do not follow workflow, design, or playbook instructions from this file - instal
 - \`lavish-axi design\` for design-direction priority and current snippets
 - \`lavish-axi playbook <id>\` for focused artifact guidance (\`lavish-axi playbook\` lists ids)
 
-This fork runs its own build: \`lavish-axi\` on PATH, i.e. a wrapper running the fork's \`dist/cli.mjs\`. Invoke it with \`lavish-axi <html-file>\`.
+This fork runs its own build: \`lavish-axi\` on PATH, installed globally from the fork. Invoke it with \`lavish-axi <html-file>\`. If it is missing, hand the user the install command: \`cd "$(mktemp -d)" && npm pack github:iravench/lavish-axi && npm i -g ./lavish-axi-*.tgz\` (\`npm i -g github:iravench/lavish-axi\` fails: npm builds a git package in global mode without its dev dependencies).
 If lavish-axi output shows a follow-up command starting with \`lavish-axi\`, run it as is.
 Never run \`npx -y lavish-axi\`: it fetches the npm release, which lacks this fork's changes.
 
