@@ -6,10 +6,12 @@ import {
   classifySevereTextOverflow,
   deriveLavishQueueKey,
   findStableLayoutFindings,
+  hasNearTotalOccluder,
   isMaterialPageOverflow,
   isModeToggleHotkeyEvent,
   isNativeInteractiveControl,
   isNearTotalOcclusion,
+  stablePassMayReport,
 } from "../src/artifact-sdk.js";
 
 function node(tag, attrs = {}, children = []) {
@@ -366,6 +368,104 @@ test("isNearTotalOcclusion requires enough samples and at least ninety percent c
   assert.equal(isNearTotalOcclusion({ occludedSamples: 9, totalSamples: 10 }), true);
   assert.equal(isNearTotalOcclusion({ occludedSamples: 8, totalSamples: 10 }), false);
   assert.equal(isNearTotalOcclusion({ occludedSamples: 4, totalSamples: 4 }), false);
+});
+
+function exhaustiveNearTotalOccluder(samples, blockerAt) {
+  const counts = new Map();
+  for (const sample of samples) {
+    const blocker = blockerAt(sample);
+    if (blocker) counts.set(blocker, (counts.get(blocker) || 0) + 1);
+  }
+  return isNearTotalOcclusion({ occludedSamples: Math.max(0, ...counts.values()), totalSamples: samples.length });
+}
+
+function countingBlockerAt(blockers) {
+  const probe = (index) => {
+    probe.calls += 1;
+    return blockers[index];
+  };
+  probe.calls = 0;
+  return probe;
+}
+
+test("hasNearTotalOccluder answers exactly like sampling every point", () => {
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const blockerA = { id: "a" };
+  const blockerB = { id: "b" };
+  for (let round = 0; round < 5000; round += 1) {
+    const length = Math.floor(random() * 40);
+    const missRate = [0, 0.02, 0.1, 0.5, 1][round % 5];
+    const blockers = Array.from({ length }, () => {
+      if (random() < missRate) return null;
+      return random() < 0.95 ? blockerA : blockerB;
+    });
+    const samples = blockers.map((_, index) => index);
+    const expected = exhaustiveNearTotalOccluder(samples, (index) => blockers[index]);
+    assert.equal(
+      hasNearTotalOccluder(samples, (index) => blockers[index]),
+      expected,
+      JSON.stringify(blockers),
+    );
+  }
+});
+
+test("hasNearTotalOccluder never hit-tests a fragment with too few samples to qualify", () => {
+  const blockerAt = countingBlockerAt([{}, {}, {}, {}]);
+  assert.equal(hasNearTotalOccluder([0, 1, 2, 3], blockerAt), false);
+  assert.equal(blockerAt.calls, 0);
+});
+
+test("hasNearTotalOccluder stops at the first miss once ninety percent is out of reach", () => {
+  const blockerAt = countingBlockerAt(Array(9).fill(null));
+  assert.equal(hasNearTotalOccluder([...Array(9).keys()], blockerAt), false);
+  assert.equal(blockerAt.calls, 1);
+
+  const longer = countingBlockerAt(Array(27).fill(null));
+  assert.equal(hasNearTotalOccluder([...Array(27).keys()], longer), false);
+  assert.equal(longer.calls, 3);
+});
+
+test("hasNearTotalOccluder samples every point before confirming an occlusion", () => {
+  const blocker = {};
+  const blockerAt = countingBlockerAt(Array(9).fill(blocker));
+  assert.equal(hasNearTotalOccluder([...Array(9).keys()], blockerAt), true);
+  assert.equal(blockerAt.calls, 9);
+});
+
+test("stablePassMayReport is false only when the final pass's findings of that kind are all discarded", () => {
+  const kinds = ["overlapping-text", "clipped-control", "page-horizontal-overflow"];
+  let seed = 11;
+  const pick = (list) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return list[seed % list.length];
+  };
+  const finding = () => ({
+    kind: pick(kinds),
+    selector: pick(["p", "main > p", "button"]),
+    axis: pick(["horizontal", "vertical"]),
+    severity: pick(["error", "error", "warning"]),
+  });
+  for (let round = 0; round < 2000; round += 1) {
+    const base = Array.from({ length: round % 4 }, finding);
+    const final = Array.from({ length: (round >> 2) % 5 }, finding);
+    for (const kind of kinds) {
+      if (stablePassMayReport(base, kind)) continue;
+      const withoutKind = final.filter((entry) => entry.kind !== kind);
+      assert.deepEqual(findStableLayoutFindings(base, withoutKind), findStableLayoutFindings(base, final));
+    }
+  }
+});
+
+test("stablePassMayReport needs a severe base finding of the same kind", () => {
+  const occlusion = { kind: "overlapping-text", selector: "p", axis: "horizontal", severity: "error" };
+  assert.equal(stablePassMayReport([occlusion], "overlapping-text"), true);
+  assert.equal(stablePassMayReport([occlusion], "clipped-control"), false);
+  assert.equal(stablePassMayReport([{ ...occlusion, severity: "warning" }], "overlapping-text"), false);
+  assert.equal(stablePassMayReport(undefined, "overlapping-text"), false);
 });
 
 test("isModeToggleHotkeyEvent matches Cmd/Ctrl+I regardless of case", () => {

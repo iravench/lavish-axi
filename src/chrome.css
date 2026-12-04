@@ -1734,8 +1734,11 @@ iframe {
   opacity: 1;
   transition: opacity var(--dur-fast) var(--ease);
 }
+/* Not 0: Chromium stops drawing a fully transparent frame and then throttles the cross-origin
+   artifact to one animation frame per second, stalling its render and the audit the gate waits on.
+   0.001 under the overlay is below one colour level. */
 body.layout-gate-active iframe#artifact {
-  opacity: 0;
+  opacity: 0.001;
 }
 /* Narrow chrome: the drawer stops hanging off the button and spans the viewport instead, so the
    list never overflows horizontally on a phone-width window. */

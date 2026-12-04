@@ -6590,7 +6590,9 @@ test("layout gate curtain reuses the ended overlay card styling", async () => {
   assert.match(html, /<div class="ended-card"><div class="ended-title" id="layoutGateTitle">Checking layout/);
   assert.match(html, /class="ended-copy" id="layoutGateCopy"/);
   assert.match(html, /class="button ended-action" id="layoutGateAction" type="button">Show anyway/);
-  assert.match(css, /body\.layout-gate-active iframe#artifact\{[^}]*opacity:0/);
+  // Fully transparent is undrawn, and Chromium throttles an undrawn cross-origin frame to one
+  // animation frame per second, stalling the artifact's render and the audit the gate waits on.
+  assert.match(css, /body\.layout-gate-active iframe#artifact\{[^}]*opacity:\.001[;}]/);
   assert.match(css, /\.ended-action\{[^}]*margin-top:var\(--space-8\)/);
   assert.match(js, /layoutGateAction\.onclick = \(\) => forceRevealLayoutGate\("manual"\)/);
   assert.match(noGateHtml, /<body class="lavish">/);

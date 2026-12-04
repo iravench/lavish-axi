@@ -18,10 +18,12 @@ import {
   deriveAttachmentNoticeState,
   deriveLavishQueueKey,
   findStableLayoutFindings,
+  stablePassMayReport,
   isMaterialPageOverflow,
   isModeToggleHotkeyEvent,
   isNativeInteractiveControl,
   isNearTotalOcclusion,
+  hasNearTotalOccluder,
   isTrustedAttachmentResult,
   attachmentSizeError,
   acceptedImageTypes,
@@ -3214,7 +3216,9 @@ const classifySevereTextOverflow=${classifySevereTextOverflow.toString()};
 const classifyMaterialRectEscape=${classifyMaterialRectEscape.toString()};
 const isMaterialPageOverflow=${isMaterialPageOverflow.toString()};
 const findStableLayoutFindings=${findStableLayoutFindings.toString()};
+const stablePassMayReport=${stablePassMayReport.toString()};
 const isNearTotalOcclusion=${isNearTotalOcclusion.toString()};
+const hasNearTotalOccluder=${hasNearTotalOccluder.toString()};
 const attachmentSizeError=${attachmentSizeError.toString()};
 const classifyAttachmentBatch=${classifyAttachmentBatch.toString()};
 const partitionDroppedFiles=${partitionDroppedFiles.toString()};

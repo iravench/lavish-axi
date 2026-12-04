@@ -250,10 +250,35 @@ export function findStableLayoutFindings(first, second) {
   );
 }
 
+// A stable finding's key, and so its kind, must already be in the base pass. A kind the base never
+// reported cannot survive, so the final pass may skip auditing it.
+export function stablePassMayReport(base, kind) {
+  return (Array.isArray(base) ? base : []).some((finding) => finding?.severity === "error" && finding.kind === kind);
+}
+
 export function isNearTotalOcclusion({ occludedSamples, totalSamples, minSamples = 5, minRatio = 0.9 }) {
   const occluded = Number(occludedSamples);
   const total = Number(totalSamples);
   return Number.isFinite(occluded) && Number.isFinite(total) && total >= minSamples && occluded / total >= minRatio;
+}
+
+// Hit-testing dominates the audit on large pages (milliseconds per point), so sampling stops as
+// soon as even the leading blocker taking every remaining sample could not reach near-total
+// occlusion. The answer is identical to sampling every point.
+export function hasNearTotalOccluder(samples, blockerAt) {
+  const totalSamples = samples.length;
+  const samplesPerBlocker = new Map();
+  let occludedSamples = 0;
+  for (let index = 0; index < totalSamples; index += 1) {
+    const reachable = occludedSamples + (totalSamples - index);
+    if (!isNearTotalOcclusion({ occludedSamples: reachable, totalSamples })) return false;
+    const blocker = blockerAt(samples[index]);
+    if (!blocker) continue;
+    const count = (samplesPerBlocker.get(blocker) || 0) + 1;
+    samplesPerBlocker.set(blocker, count);
+    occludedSamples = Math.max(occludedSamples, count);
+  }
+  return isNearTotalOcclusion({ occludedSamples, totalSamples });
 }
 
 /**
@@ -1573,8 +1598,16 @@ export function createArtifactSdk(
     return false;
   }
 
+  // A pass is synchronous, so an element's exclusion cannot change within it. Each pass asks up to
+  // five times per element, and every answer walks the ancestors' computed styles.
+  let layoutAuditPassExclusions = null;
+
   function isExcludedLayoutAuditElement(el) {
-    return isDiagramLayoutElement(el) || hasVisualMaskAncestor(el) || hasStandardVisuallyHiddenAncestor(el);
+    const known = layoutAuditPassExclusions?.get(el);
+    if (known !== undefined) return known;
+    const excluded = isDiagramLayoutElement(el) || hasVisualMaskAncestor(el) || hasStandardVisuallyHiddenAncestor(el);
+    layoutAuditPassExclusions?.set(el, excluded);
+    return excluded;
   }
 
   function collectLayoutAuditElements() {
@@ -1851,19 +1884,15 @@ export function createArtifactSdk(
 
     for (const el of candidates) {
       if (failedRoots.some((root) => root.contains(el))) continue;
-      const blockers = new Map();
-      let totalSamples = 0;
+      const samples = [];
       for (const fragment of textFragmentsForAudit(el)) {
         if (rectArea(fragment) < 16) continue;
         for (const point of fragmentSamplePoints(fragment)) {
           if (point.x < 0 || point.y < 0 || point.x > viewportWidth || point.y > window.innerHeight) continue;
-          totalSamples += 1;
-          const blocker = opaqueSiblingBlocker(el, point, animationTargets);
-          if (blocker) blockers.set(blocker, (blockers.get(blocker) || 0) + 1);
+          samples.push(point);
         }
       }
-      const occludedSamples = Math.max(0, ...blockers.values());
-      if (!isNearTotalOcclusion({ occludedSamples, totalSamples })) continue;
+      if (!hasNearTotalOccluder(samples, (point) => opaqueSiblingBlocker(el, point, animationTargets))) continue;
       failedRoots.push(el);
       pushLayoutFinding(findings, seen, {
         selector: selector(el),
@@ -1876,7 +1905,16 @@ export function createArtifactSdk(
     }
   }
 
-  function auditLayout() {
+  function auditLayout({ auditOcclusion = true } = {}) {
+    layoutAuditPassExclusions = new Map();
+    try {
+      return auditLayoutPass(auditOcclusion);
+    } finally {
+      layoutAuditPassExclusions = null;
+    }
+  }
+
+  function auditLayoutPass(auditOcclusion) {
     const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
     const findings = [];
     const seen = new Set();
@@ -1905,7 +1943,7 @@ export function createArtifactSdk(
     for (const el of elements) {
       auditSevereTextOverflow(el, viewportWidth, findings, seen, animationTargets, failedClippingRoots);
     }
-    auditSevereTextOcclusion(elements, viewportWidth, findings, seen, animationTargets);
+    if (auditOcclusion) auditSevereTextOcclusion(elements, viewportWidth, findings, seen, animationTargets);
     return findings;
   }
 
@@ -2087,7 +2125,11 @@ export function createArtifactSdk(
     const second = auditLayout();
     const domHydrationQuiescent = await waitForDomHydrationQuiescence();
     if (runId !== layoutAuditRun) return;
-    const final = domHydrationQuiescent ? auditLayout() : second;
+    // Occlusion is the costly audit (a hit test per sample), and the stable result below drops any
+    // final occlusion finding the second pass did not also report.
+    const final = domHydrationQuiescent
+      ? auditLayout({ auditOcclusion: stablePassMayReport(second, "overlapping-text") })
+      : second;
     const targetPresenceComplete = document.readyState === "complete" && domHydrationQuiescent;
     publishLayoutAudit(
       findStableLayoutFindings(domHydrationQuiescent ? second : first, final),
