@@ -4921,6 +4921,9 @@ events.set("agent-reply", (data) => {
   };
   if (addChat(entry)) displayedChat.push(entry);
   noteAgentReply(entry.text);
+  // An artifact that keeps state beside its page (a review's answers, say) can take the reply in place:
+  // an agent that answers without rewriting the page triggers no reload, so this is its cue.
+  postToFrame({ type: "lavish:agentReply" });
 });
 events.set("chat-sync", (data) => {
   rememberChatAckIds(data.ack_ids);

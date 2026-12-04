@@ -9046,6 +9046,17 @@ test("an agent reply linking several artifact elements goes only where the click
   assert.deepEqual(reveals(chrome), ["#thread-T9"]);
 });
 
+test("a live agent reply tells the artifact, so it can take the reply in place without a reload", async () => {
+  const chrome = await createChromeHarness();
+
+  chrome.eventSource().listeners.get("agent-reply")({ data: JSON.stringify({ text: "Answered T3." }) });
+
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(chrome.postedToFrame.filter((message) => message.type === "lavish:agentReply"))),
+    [{ type: "lavish:agentReply" }],
+  );
+});
+
 test("cancelling an edit leaves the queued note untouched", async () => {
   const chrome = await createChromeHarness();
   queueHeadingNote(chrome);
