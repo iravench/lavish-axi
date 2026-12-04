@@ -9097,8 +9097,97 @@ test("the artifact learns which elements carry a queued note, never the note its
     },
   });
 
+  await flushPromises();
+
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
-  assert.deepEqual(JSON.parse(JSON.stringify(anchors)), { type: "lavish:queuedAnchors", selectors: ["main > h2"] });
+  assert.deepEqual(JSON.parse(JSON.stringify(anchors)), {
+    type: "lavish:queuedAnchors",
+    selectors: ["main > h2"],
+    awaitingReply: [],
+  });
+});
+
+const queuedAnchorPosts = (chrome) =>
+  chrome.postedToFrame
+    .filter((message) => message.type === "lavish:queuedAnchors")
+    .map((message) => JSON.parse(JSON.stringify(message)));
+
+test("a sent note moves from queued to awaiting a reply, never through neither, until the reply stamps it Done", async () => {
+  /** @type {any} */
+  let sentEntry;
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/prompts")) {
+        sentEntry = chatEntryForPrompt(JSON.parse(init.body).prompts[0], "2026-12-04T10:00:00.000Z");
+        return { ok: true, json: async () => ({ status: "queued", chat: [sentEntry] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+  });
+  queueHeadingNote(chrome);
+  await flushPromises();
+  chrome.element("send").click();
+  chrome.sendSnapshot("uid=1 body");
+  await flushPromises();
+
+  assert.deepEqual(
+    queuedAnchorPosts(chrome).map(({ selectors, awaitingReply }) => ({ selectors, awaitingReply })),
+    [
+      { selectors: ["main > h2"], awaitingReply: [] },
+      { selectors: [], awaitingReply: ["main > h2"] },
+    ],
+  );
+
+  const stamps = { delivered_at: "2026-12-04T10:00:01.000Z", delivered_seq: 1, done_at: "2026-12-04T10:01:00.000Z" };
+  chrome.eventSource().listeners.get("chat-sync")({ data: JSON.stringify({ chat: [{ ...sentEntry, ...stamps }] }) });
+  await flushPromises();
+  assert.deepEqual(queuedAnchorPosts(chrome).at(-1), {
+    type: "lavish:queuedAnchors",
+    selectors: [],
+    awaitingReply: [],
+  });
+});
+
+test("only element-anchored sent notes without a Done stamp are listed as awaiting a reply", async () => {
+  const element = (selector) => ({ kind: "element", label: "<p>", excerpt: "x", selector });
+  const chrome = await createChromeHarness({
+    sessionData: {
+      ...defaultSessionData,
+      initialChat: [
+        { role: "user", kind: "message", text: "A freeform message" },
+        {
+          role: "user",
+          kind: "annotation",
+          text: "From before receipts",
+          anchor: element("main > h1"),
+          receipt: "none",
+        },
+        {
+          role: "user",
+          kind: "annotation",
+          text: "Answered",
+          anchor: element("main > h2"),
+          done_at: "2026-12-04T09:00:00.000Z",
+        },
+        {
+          role: "user",
+          kind: "annotation",
+          text: "On words",
+          anchor: { kind: "text", label: "text", excerpt: "x", selector: "main > p" },
+        },
+        { role: "user", kind: "annotation", text: "Waiting", anchor: element("main > ul") },
+        { role: "agent", text: "An answer", html: "<p>An answer</p>" },
+      ],
+    },
+  });
+  chrome.frame.dispatch("load");
+  await flushPromises();
+
+  assert.deepEqual(queuedAnchorPosts(chrome).at(-1), {
+    type: "lavish:queuedAnchors",
+    selectors: [],
+    awaitingReply: ["main > ul"],
+  });
 });
 
 // The artifact walks the list newest first, so a selector a newer note carries again must sit at
@@ -9109,6 +9198,7 @@ test("the artifact's queued-anchor list places each selector at its newest note"
   queueHeadingNote(chrome, "Make this heading blue", "main > h2:nth-of-type(2)");
   queueHeadingNote(chrome, "Make this heading bold", "main > h2");
 
+  await flushPromises();
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(anchors.selectors)), ["main > h2:nth-of-type(2)", "main > h2"]);
 });
@@ -9190,6 +9280,7 @@ test("a diagram node's note is found from any part of the node", async () => {
     },
   });
 
+  await flushPromises();
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(anchors.selectors)), ["g#flowchart-A-0 > span", "g#flowchart-A-0"]);
 
@@ -9216,6 +9307,7 @@ test("a table cell's note tells the artifact only the exact element it was queue
     },
   });
 
+  await flushPromises();
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(anchors.selectors)), ["td:nth-of-type(3) > strong"]);
 });
@@ -9485,6 +9577,7 @@ test("a queued note with a very long selector is announced and reopened by its f
     },
   });
 
+  await flushPromises();
   const anchors = chrome.postedToFrame.filter((message) => message.type === "lavish:queuedAnchors").at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(anchors)).selectors, [selector]);
 

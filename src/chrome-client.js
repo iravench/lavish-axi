@@ -274,7 +274,8 @@ let editingPromptId = "";
 let editingDraft = "";
 let editFocusPending = false;
 // The selector list last told to the artifact, so a render that changes nothing stays quiet.
-let postedQueuedAnchors = "[]";
+let postedQueuedAnchors = JSON.stringify({ selectors: [], awaitingReply: [] });
+let queuedAnchorsPost = null;
 // In-iframe review context (an open annotation card's unsent text, Lavish-owned question
 // answers). The sandbox means the chrome cannot read it back after a reload, so the SDK reports
 // it as it changes and the chrome replays it once the new document is up. It is persisted per
@@ -1221,6 +1222,7 @@ function syncChat(chat, revision) {
   }
   if (nextRevision !== null) chatRevision = nextRevision;
   displayedChat = nextChat.slice();
+  postQueuedAnchors();
   for (const el of [...chatLog.querySelectorAll(".bubble.user,.bubble.agent:not(.agent-working)")]) {
     el.remove();
   }
@@ -1739,9 +1741,10 @@ function editQueuedAnchor(selector) {
 
 // Notes that point at a whole element, cell, or diagram node, which a later click on that same
 // target can find again. A text selection's note is about the words, not the element around them.
+const ELEMENT_ANCHOR_KINDS = new Set(["element", "cell", "node"]);
+
 function isElementAnchoredPrompt(prompt) {
-  const kind = promptAnchor(prompt)?.kind;
-  return Boolean(prompt.selector) && (kind === "element" || kind === "cell" || kind === "node");
+  return Boolean(prompt.selector) && ELEMENT_ANCHOR_KINDS.has(promptAnchor(prompt)?.kind);
 }
 
 // A diagram node is one target however deep the click lands, so its note answers to the node's
@@ -1752,16 +1755,44 @@ function queuedAnchorSelectorsOf(prompt) {
   return whole ? [String(prompt.selector), whole] : [String(prompt.selector)];
 }
 
-// Tells the artifact which element selectors carry a queued note. Only selectors cross into the
-// frame: the artifact is agent-authored, and the note text stays in the chrome. Each selector is
-// listed where its newest note sits, oldest first, so the artifact can prefer an element's newest note.
+// The element selectors of sent notes the agent has not answered: no Done stamp yet, which its next
+// reply sets (docs/delivery-acks.md). An entry from before receipts never gets one, so it is not listed.
+function awaitingReplySelectors() {
+  const anchored = displayedChat
+    .filter((entry) => entry?.role !== "agent" && hasReceipt(entry) && !entry.done_at)
+    .map((entry) => entry.anchor)
+    .filter((anchor) => anchor?.selector && ELEMENT_ANCHOR_KINDS.has(anchor.kind))
+    .map((anchor) => String(anchor.selector));
+  return [...new Set(anchored)];
+}
+
+// Tells the artifact which element selectors carry a queued note (`selectors`) and which carry a sent
+// note still waiting for the agent's reply (`awaitingReply`). Only selectors cross into the frame: the
+// artifact is agent-authored, and the note text stays in the chrome. Each queued selector is listed
+// where its newest note sits, oldest first, so the artifact can prefer an element's newest note.
+// The post waits for the current task's bookkeeping to finish: a send takes a note out of the queue
+// before the transcript that shows it sent is in, and the artifact must never hear of a note in neither.
 function postQueuedAnchors(force = false) {
+  if (queuedAnchorsPost) {
+    queuedAnchorsPost.force ||= force;
+    return;
+  }
+  queuedAnchorsPost = { force };
+  Promise.resolve().then(() => {
+    const { force: forced } = queuedAnchorsPost;
+    queuedAnchorsPost = null;
+    postQueuedAnchorsNow(forced);
+  });
+}
+
+function postQueuedAnchorsNow(force) {
   const anchored = queued.filter((prompt) => isElementAnchoredPrompt(prompt)).flatMap(queuedAnchorSelectorsOf);
   const selectors = [...new Set(anchored.reverse())].reverse();
-  const signature = JSON.stringify(selectors);
+  const awaitingReply = awaitingReplySelectors();
+  const signature = JSON.stringify({ selectors, awaitingReply });
   if (!force && signature === postedQueuedAnchors) return;
   postedQueuedAnchors = signature;
-  postToFrame({ type: "lavish:queuedAnchors", selectors });
+  postToFrame({ type: "lavish:queuedAnchors", selectors, awaitingReply });
 }
 
 queuedLog.addEventListener("click", (event) => {
