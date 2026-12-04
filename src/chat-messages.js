@@ -38,7 +38,8 @@ function escapeHtml(value) {
 
 // Inline rules run on text that is already escaped, so no rule can be tricked into emitting
 // markup that was not one of these. Code spans and images are split out first so nothing else
-// touches their contents; link targets are limited to http(s) and open in a new tab.
+// touches their contents; link targets are limited to http(s), which open in a new tab, and `#id`,
+// an element of the artifact by its id, which the chrome brings into view instead of navigating.
 function renderEmphasis(text) {
   return text
     .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
@@ -47,6 +48,8 @@ function renderEmphasis(text) {
 }
 
 const MAX_INLINE_DESTINATION_LENGTH = 2048;
+// An id a selector can name as `#id` without escaping, so the chrome passes it to the artifact verbatim.
+const ARTIFACT_LINK_DESTINATION = /^#([A-Za-z][A-Za-z0-9_-]{0,127})\)/;
 
 function createDestinationScanner(text) {
   const closers = new Int32Array(text.length);
@@ -185,7 +188,14 @@ function markdownLinkAt(text, start, scanner) {
   if (labelEnd === -1 || (newline !== -1 && newline < labelEnd)) return null;
   if (!scanner.destinations.has(labelEnd)) {
     const destinationStart = labelEnd + 2;
-    if (!text.startsWith("http://", destinationStart) && !text.startsWith("https://", destinationStart)) {
+    const artifactLink = text.slice(destinationStart, destinationStart + 131).match(ARTIFACT_LINK_DESTINATION);
+    if (artifactLink) {
+      scanner.destinations.set(labelEnd, {
+        end: destinationStart + artifactLink[0].length,
+        url: "#" + artifactLink[1],
+        artifactTarget: artifactLink[1],
+      });
+    } else if (!text.startsWith("http://", destinationStart) && !text.startsWith("https://", destinationStart)) {
       scanner.destinations.set(labelEnd, null);
     } else {
       const destination = scannedDestinationEnd(text, destinationStart, scanner);
@@ -243,7 +253,17 @@ function renderLinksAndEmphasis(text) {
       continue;
     }
     html += renderEmphasis(text.slice(offset, i));
-    if (markdownLink) {
+    if (markdownLink?.artifactTarget) {
+      html +=
+        '<a href="' +
+        markdownLink.url +
+        '" class="artifact-link" data-artifact-target="' +
+        markdownLink.artifactTarget +
+        '">' +
+        markdownLink.label +
+        "</a>";
+      i = markdownLink.end;
+    } else if (markdownLink) {
       html +=
         '<a href="' + markdownLink.url + '" target="_blank" rel="noopener noreferrer">' + markdownLink.label + "</a>";
       i = markdownLink.end;

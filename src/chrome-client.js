@@ -849,8 +849,34 @@ function closeImageLightbox() {
 chatLog.addEventListener("click", (event) => {
   const target = /** @type {Element | null} */ (event.target);
   const opener = /** @type {HTMLElement | null} */ (target?.closest?.(".bubble-attachment-open") || null);
-  if (opener) openImageLightbox(opener);
+  if (opener) return openImageLightbox(opener);
+  const link = /** @type {HTMLElement | null} */ (target?.closest?.("a.artifact-link") || null);
+  if (link) {
+    event.preventDefault?.();
+    return revealInArtifact("#" + link.dataset.artifactTarget);
+  }
+  if (target?.closest?.("a") || hasTextSelection()) return;
+  const bubble = /** @type {HTMLElement | null} */ (target?.closest?.(".bubble[data-reveal-selector]") || null);
+  if (bubble) revealInArtifact(String(bubble.dataset.revealSelector));
 });
+
+// A sent note goes back to what it was anchored to, and an agent reply to the one artifact element it
+// links to, the way a queued note does on click. A reader selecting words to copy is not asking to go.
+function revealInArtifact(selector) {
+  if (selector) postToFrame({ type: "lavish:revealElement", selector });
+}
+
+function hasTextSelection() {
+  const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+  return Boolean(selection && !selection.isCollapsed && String(selection));
+}
+
+/** What a click on a transcript bubble reveals: a user note's anchor, or an agent reply's only artifact link. */
+function bubbleRevealSelector(entry, role) {
+  if (role === "user") return String(entry.anchor?.selector || "");
+  const targets = [...String(entry.html || "").matchAll(/data-artifact-target="([^"]+)"/g)].map((match) => match[1]);
+  return new Set(targets).size === 1 ? "#" + targets[0] : "";
+}
 imageLightbox.addEventListener("click", (event) => {
   if (event.target === imageLightbox) closeImageLightbox();
 });
@@ -1068,6 +1094,11 @@ function addChat(entry, shouldScroll = true) {
   const el = document.createElement("div");
   el.className = "bubble " + role;
   el.innerHTML = chatBubbleHtml({ ...entry, role, text });
+  const revealSelector = bubbleRevealSelector(entry, role);
+  if (revealSelector) {
+    el.dataset.revealSelector = revealSelector;
+    el.title = "Show in page";
+  }
   chatLog.appendChild(el);
   if (shouldScroll) scrollElementIntoView(el);
   return el;

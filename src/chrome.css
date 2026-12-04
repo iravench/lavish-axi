@@ -1185,6 +1185,10 @@ body.lavish {
   border: var(--hairline);
   color: var(--fg);
 }
+.bubble[data-reveal-selector] {
+  cursor: pointer;
+}
+
 .bubble.user {
   align-self: flex-end;
   background: var(--bg-elevated);

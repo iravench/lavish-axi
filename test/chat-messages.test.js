@@ -75,6 +75,13 @@ test("links and bare https urls open in a new tab and only http(s) becomes a lin
   );
 });
 
+test("a link to #id names an element of the artifact, opens no tab, and takes only an id a selector names verbatim", () => {
+  assert.equal(
+    renderChatMarkdown("see [T8 · R15](#thread-T8), not [x](#1bad) or [y](#a b)"),
+    '<p>see <a href="#thread-T8" class="artifact-link" data-artifact-target="thread-T8">T8 · R15</a>, not [x](#1bad) or [y](#a b)</p>',
+  );
+});
+
 test("link labels and targets are protected from emphasis rendering", () => {
   assert.equal(
     renderChatMarkdown(

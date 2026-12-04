@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
-import { chatEntryForPrompt } from "../src/chat-messages.js";
+import { chatEntryForPrompt, renderChatMarkdown } from "../src/chat-messages.js";
 import { createChromeHtml } from "../src/server.js";
 
 const sourceUrl = new URL("../src/chrome-client.js", import.meta.url);
@@ -8967,6 +8967,83 @@ test("words that merely end in a Context data line, with no JSON after it, stay 
     chrome.element("queuedLog").innerHTML,
     /class="queued-edit-input"[^>]*>Rename this heading to:\n\nContext data:\nnot json</,
   );
+});
+
+// The harness builds no child nodes from innerHTML, so a click test mounts the node a browser would
+// parse from the bubble's markup, and resolves `closest` for the few selectors the chat log asks about.
+function mountInBubble(bubble, tagName, className, dataset = {}) {
+  const matches = (node, selector) => {
+    const classes = String(node.className || "").split(/\s+/);
+    if (selector === "a.artifact-link") return node.tagName === "A" && classes.includes("artifact-link");
+    if (selector === "a") return node.tagName === "A";
+    if (selector === ".bubble[data-reveal-selector]")
+      return classes.includes("bubble") && Boolean(node.dataset?.revealSelector);
+    return selector.startsWith(".") && classes.includes(selector.slice(1));
+  };
+  const node = { tagName, className, dataset, parentElement: bubble };
+  node.closest = (selector) => {
+    for (let current = node; current; current = current.parentElement) if (matches(current, selector)) return current;
+    return null;
+  };
+  return node;
+}
+
+const reveals = (chrome) =>
+  chrome.postedToFrame.filter((message) => message.type === "lavish:revealElement").map((message) => message.selector);
+
+const chatBubbles = (chrome) =>
+  chrome.element("chatLog").children.filter((child) => String(child.className).split(/\s+/).includes("bubble"));
+
+test("clicking a sent note brings the element it was anchored to into view", async () => {
+  const sent = {
+    role: "user",
+    kind: "annotation",
+    text: "Why NaN?",
+    anchor: { kind: "element", label: "<line-comment>", excerpt: "math.ts R2", selector: "div#composer-q1" },
+    at: "2026-12-04T00:00:00.000Z",
+  };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [sent] } });
+  const [bubble] = chatBubbles(chrome);
+
+  chrome.element("chatLog").dispatch("click", { target: mountInBubble(bubble, "DIV", "bubble-text") });
+
+  assert.deepEqual(reveals(chrome), ["div#composer-q1"]);
+});
+
+test("clicking an agent reply that links one artifact element brings it into view, from the link or the words", async () => {
+  const reply = {
+    role: "agent",
+    text: "T8 answered",
+    html: renderChatMarkdown("**[T8 · math.ts R2](#thread-T8)**\n\nAn empty mean has no value."),
+    at: "2026-12-04T00:00:01.000Z",
+  };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [reply] } });
+  const [bubble] = chatBubbles(chrome);
+
+  chrome.element("chatLog").dispatch("click", { target: mountInBubble(bubble, "P", "") });
+  chrome
+    .element("chatLog")
+    .dispatch("click", { target: mountInBubble(bubble, "A", "artifact-link", { artifactTarget: "thread-T8" }) });
+
+  assert.deepEqual(reveals(chrome), ["#thread-T8", "#thread-T8"]);
+});
+
+test("an agent reply linking several artifact elements goes only where the clicked link points", async () => {
+  const reply = {
+    role: "agent",
+    text: "T8 and T9 answered",
+    html: renderChatMarkdown("[T8](#thread-T8) and [T9](#thread-T9)"),
+    at: "2026-12-04T00:00:01.000Z",
+  };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [reply] } });
+  const [bubble] = chatBubbles(chrome);
+
+  chrome.element("chatLog").dispatch("click", { target: mountInBubble(bubble, "P", "") });
+  chrome
+    .element("chatLog")
+    .dispatch("click", { target: mountInBubble(bubble, "A", "artifact-link", { artifactTarget: "thread-T9" }) });
+
+  assert.deepEqual(reveals(chrome), ["#thread-T9"]);
 });
 
 test("cancelling an edit leaves the queued note untouched", async () => {
