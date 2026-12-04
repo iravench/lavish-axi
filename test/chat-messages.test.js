@@ -11,6 +11,7 @@ import {
   RECEIPT_NONE,
   renderChatMarkdown,
   serializeChat,
+  serializeChatSync,
   stampDelivered,
   stampDone,
   stampWorking,
@@ -473,4 +474,10 @@ test("pre-receipt entries are marked once and excluded from every stamp", () => 
   assert.equal(stampWorking(chat, at), true);
   assert.equal(stampDone(chat, at), true);
   assert.deepEqual(chat[0], userEntry("Old", { receipt: RECEIPT_NONE }));
+});
+
+test("a chat sync tells the chrome the last delivery of an ended round, 0 when none has ended", () => {
+  assert.equal(serializeChatSync({ chat: [], chat_revision: 7, closed_delivery_seq: 4 }).closed_delivery_seq, 4);
+  assert.equal(serializeChatSync({ chat: [] }).closed_delivery_seq, 0);
+  assert.equal(serializeChatSync({ chat: [], closed_delivery_seq: -1 }).closed_delivery_seq, 0);
 });

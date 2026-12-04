@@ -565,12 +565,19 @@ export function collectChatAckIds(evicted, existing = []) {
 }
 
 export function serializeChatSync(session) {
-  const revision = Number(session?.chat_revision);
   return {
     chat: serializeChat(session?.chat || []),
     ack_ids: serializeChatAckIds(session?.chat_ack_ids),
-    chat_revision: Number.isSafeInteger(revision) && revision >= 0 ? revision : 0,
+    chat_revision: serializeSequence(session?.chat_revision),
+    closed_delivery_seq: serializeSequence(session?.closed_delivery_seq),
   };
+}
+
+// A counter the chrome reads: `chat_revision`, or `closed_delivery_seq`, the last delivery of a round
+// that ended, which tells the chrome which notes no reply will ever stamp Done.
+export function serializeSequence(value) {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : 0;
 }
 
 // Delivery acks (docs/delivery-acks.md). Seen, Working, and Done are stamps on the user entry the

@@ -57,7 +57,7 @@ import {
   splitExportWarnings,
 } from "./export-bundle.js";
 import { hostRejectedShareWrite, publishedDespiteError, publishToHtmlApp } from "./html-app.js";
-import { serializeChat, serializeChatAckIds, serializeChatSync } from "./chat-messages.js";
+import { serializeChat, serializeChatAckIds, serializeChatSync, serializeSequence } from "./chat-messages.js";
 import { formatServerLogLine, serverStdioIsTimestamped } from "./server-log.js";
 import { injectLavishSdk } from "./html-transform.js";
 import {
@@ -3093,6 +3093,7 @@ export function createChromeHtml(
     initialChatAckIds: serializeChatAckIds(session.chat_ack_ids),
     initialChatRevision:
       Number.isSafeInteger(session.chat_revision) && session.chat_revision >= 0 ? session.chat_revision : 0,
+    initialClosedDeliverySeq: serializeSequence(session.closed_delivery_seq),
     // Bootstrapping the inbox from the server is what makes it survive a browser refresh or a
     // reconnect: the chrome never owns warning state, it only renders it.
     initialLayoutWarnings: serializeLayoutWarnings(session.layout_warnings),

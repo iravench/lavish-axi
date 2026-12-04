@@ -3613,7 +3613,7 @@ test("event WebSocket preserves initial state and named live-event semantics", a
     await once(socket, "open");
     assert.deepEqual(await nextMessage(), {
       type: "chat-sync",
-      data: { chat: [], ack_ids: [], chat_revision: 0 },
+      data: { chat: [], ack_ids: [], chat_revision: 0, closed_delivery_seq: 0 },
     });
     assert.deepEqual(await nextMessage(), { type: "agent-presence", data: { state: "waiting" } });
 
@@ -6804,7 +6804,7 @@ test("the prompts route returns the transcript and syncs it live at send time", 
       body: JSON.stringify({ file: artifact }),
     }).then((response) => response.json());
     const stream = await startEventStream(base, opened.key, "chat-sync");
-    assert.deepEqual(await stream.next(), { chat: [], ack_ids: [], chat_revision: 0 });
+    assert.deepEqual(await stream.next(), { chat: [], ack_ids: [], chat_revision: 0, closed_delivery_seq: 0 });
 
     const response = await fetch(`${base}/api/${opened.key}/prompts`, {
       method: "POST",

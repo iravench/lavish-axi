@@ -25,6 +25,9 @@ const PROMPT_IDENTITY_RE = /^[A-Za-z0-9_-]+$/;
 const initialChat = Array.isArray(sessionData.initialChat) ? sessionData.initialChat : [];
 const initialChatAckIds = Array.isArray(sessionData.initialChatAckIds) ? sessionData.initialChatAckIds : [];
 const initialChatRevision = parseChatRevision(sessionData.initialChatRevision) || 0;
+// The last delivery of a review round that has ended; notes delivered at or before it are never
+// stamped Working or Done (docs/delivery-acks.md).
+let closedDeliverySeq = parseChatRevision(sessionData.initialClosedDeliverySeq) || 0;
 const MODE_TOGGLE_HOTKEY_KEY = String(sessionData.modeToggleHotkeyKey || "").toLowerCase();
 const attachmentMaxBytes = Number(sessionData.attachmentMaxBytes) || 0;
 const attachmentMaxCount = Number(sessionData.attachmentMaxCount) || 4;
@@ -601,12 +604,14 @@ function attachmentOnlyText(entry) {
 // An artifact's `queuePrompt(text, { data })` reaches the agent as the reviewer's words followed by a
 // "Context data" block holding that data as JSON (artifact-sdk.js). The block is the artifact's
 // bookkeeping, not something the reviewer wrote: bubbles show the words alone, and an edit changes the
-// words and carries the block across unchanged, so the agent receives exactly what it always has.
+// words and carries the block across unchanged, so the agent receives exactly what it always has. A
+// composer message is the reviewer's own text throughout, so it is never split.
 const CONTEXT_DATA_MARK = "\n\nContext data:\n";
+const CONTEXT_DATA_ONLY_TEXT = "Page data only";
 
-function splitContextData(text) {
+function splitContextData(text, fromComposer = false) {
   const value = String(text || "");
-  const at = value.lastIndexOf(CONTEXT_DATA_MARK);
+  const at = fromComposer ? -1 : value.lastIndexOf(CONTEXT_DATA_MARK);
   if (at === -1) return { words: value, context: "" };
   try {
     JSON.parse(value.slice(at + CONTEXT_DATA_MARK.length));
@@ -617,7 +622,10 @@ function splitContextData(text) {
   return { words: value.slice(0, at), context: value.slice(at) };
 }
 
-const promptWords = (text) => splitContextData(text).words;
+const queuedPromptParts = (prompt) => splitContextData(prompt.prompt, prompt.tag === "message");
+const entryParts = (entry) => splitContextData(entry.text, entry.kind === "message");
+// A note an artifact queued with data and no words still says what it is.
+const shownWords = ({ words, context }) => words || (context ? CONTEXT_DATA_ONLY_TEXT : "");
 
 function userBubbleTextHtml(entry, text) {
   const displayText = String(text || attachmentOnlyText(entry));
@@ -647,7 +655,7 @@ function queuedBubbleHtml(prompt, index) {
     REMOVE_ICON_SVG +
     "</button></small>" +
     anchorHtml(promptAnchor(prompt)) +
-    userBubbleTextHtml(prompt, promptWords(prompt.prompt)) +
+    userBubbleTextHtml(prompt, shownWords(queuedPromptParts(prompt))) +
     bubbleAttachmentsHtml(prompt) +
     "</div>"
   );
@@ -847,6 +855,12 @@ function closeImageLightbox() {
   if (opener && chatLog.contains(opener)) opener.focus();
 }
 
+// A middle click would open an in-artifact link's `#id` as a second review tab.
+chatLog.addEventListener("auxclick", (event) => {
+  const target = /** @type {Element | null} */ (event.target);
+  if (target?.closest?.("a.artifact-link")) event.preventDefault?.();
+});
+
 chatLog.addEventListener("click", (event) => {
   const target = /** @type {Element | null} */ (event.target);
   const opener = /** @type {HTMLElement | null} */ (target?.closest?.(".bubble-attachment-open") || null);
@@ -874,7 +888,10 @@ function hasTextSelection() {
 
 /** What a click on a transcript bubble reveals: a user note's anchor, or an agent reply's only artifact link. */
 function bubbleRevealSelector(entry, role) {
-  if (role === "user") return String(entry.anchor?.selector || "");
+  if (role === "user") {
+    const selector = String(entry.anchor?.selector || "");
+    return isCutSelector(selector) ? "" : selector;
+  }
   const targets = [...String(entry.html || "").matchAll(/data-artifact-target="([^"]+)"/g)].map((match) => match[1]);
   return new Set(targets).size === 1 ? "#" + targets[0] : "";
 }
@@ -1016,7 +1033,7 @@ function chatBubbleHtml(entry) {
   return (
     "<small>You</small>" +
     anchorHtml(entry.anchor) +
-    userBubbleTextHtml(entry, promptWords(entry.text)) +
+    userBubbleTextHtml(entry, shownWords(entryParts(entry))) +
     bubbleAttachmentsHtml(entry, { openable: true }) +
     receiptHtml(entry)
   );
@@ -1221,8 +1238,16 @@ function syncChat(chat, revision) {
     if (!chatContainsEntries(nextChat, displayedChat)) return false;
   }
   if (nextRevision !== null) chatRevision = nextRevision;
+  const shownReplies = displayedChat.filter((entry) => entry?.role === "agent");
   displayedChat = nextChat.slice();
   postQueuedAnchors();
+  // A reply that landed while the live stream was down arrives only in a sync. The artifact hears of
+  // it after the anchors that reply settled.
+  if (
+    nextChat.some((entry) => entry?.role === "agent" && !shownReplies.some((shown) => chatEntriesMatch(shown, entry)))
+  ) {
+    Promise.resolve().then(() => postToFrame({ type: "lavish:agentReply" }));
+  }
   for (const el of [...chatLog.querySelectorAll(".bubble.user,.bubble.agent:not(.agent-working)")]) {
     el.remove();
   }
@@ -1680,7 +1705,7 @@ function editQueuedPrompt(index, { reveal = true } = {}) {
   // Moving to another note keeps what was typed into the first, the way leaving a field does.
   commitQueuedEdit();
   editingPromptId = id;
-  editingDraft = promptWords(prompt.prompt);
+  editingDraft = queuedPromptParts(prompt).words;
   editFocusPending = true;
   revealConversation();
   render();
@@ -1693,7 +1718,8 @@ function endQueuedEdit() {
 }
 
 // Writes the open edit into its note without rendering. Returns whether the queue changed. A note
-// cleared of words and images is removed, as if its remove control had been used.
+// cleared of words and images, with no data from the artifact either, is removed, as if its remove
+// control had been used.
 function commitQueuedEdit() {
   if (!editingPromptId) return false;
   const index = queued.findIndex((prompt) => promptIdentity(prompt) === editingPromptId);
@@ -1701,12 +1727,13 @@ function commitQueuedEdit() {
   endQueuedEdit();
   const prompt = queued[index];
   if (!isPromptEditable(prompt)) return false;
-  if (!text && !attachmentCount(prompt)) {
+  const { context } = queuedPromptParts(prompt);
+  if (!text && !attachmentCount(prompt) && !context) {
     queued.splice(index, 1);
     afterQueuedPromptRemoved();
   } else {
     // In place, not replaced: the send bookkeeping tracks notes by object identity.
-    prompt.prompt = text + splitContextData(prompt.prompt).context;
+    prompt.prompt = text + context;
     persistQueuedPrompts();
   }
   return true;
@@ -1755,15 +1782,27 @@ function queuedAnchorSelectorsOf(prompt) {
   return whole ? [String(prompt.selector), whole] : [String(prompt.selector)];
 }
 
-// The element selectors of sent notes the agent has not answered: no Done stamp yet, which its next
-// reply sets (docs/delivery-acks.md). An entry from before receipts never gets one, so it is not listed.
+// The element selectors of sent notes the agent may still answer: no Done stamp yet, which its next
+// reply sets (docs/delivery-acks.md). None gets one once the session has ended, nor a note delivered in
+// an earlier round that ended, nor an entry from before receipts.
 function awaitingReplySelectors() {
+  if (ended) return [];
   const anchored = displayedChat
-    .filter((entry) => entry?.role !== "agent" && hasReceipt(entry) && !entry.done_at)
+    .filter((entry) => entry?.role !== "agent" && hasReceipt(entry) && !entry.done_at && !deliveredInClosedRound(entry))
     .map((entry) => entry.anchor)
-    .filter((anchor) => anchor?.selector && ELEMENT_ANCHOR_KINDS.has(anchor.kind))
+    .filter((anchor) => anchor?.selector && ELEMENT_ANCHOR_KINDS.has(anchor.kind) && !isCutSelector(anchor.selector))
     .map((anchor) => String(anchor.selector));
   return [...new Set(anchored)];
+}
+
+const deliveredInClosedRound = (entry) =>
+  Boolean(entry.delivered_at) && !(Number(entry.delivered_seq) > closedDeliverySeq);
+
+// The transcript keeps an anchor's selector up to ANCHOR_SELECTOR_MAX characters, cut with an
+// ellipsis past that (chatEntryForPrompt); a cut selector names no element.
+function isCutSelector(selector) {
+  const value = String(selector);
+  return value.length >= ANCHOR_SELECTOR_MAX && value.endsWith("\u2026");
 }
 
 // Tells the artifact which element selectors carry a queued note (`selectors`) and which carry a sent
@@ -1879,7 +1918,7 @@ function enqueuePrompt(rawPrompt, /** @type {FeedbackPreparation | null} */ prep
       if (editingPromptId && promptIdentity(queued[index]) === editingPromptId) {
         const draft = editingDraft.trim();
         endQueuedEdit();
-        if (draft !== promptWords(queued[index].prompt).trim()) keepRetiredDraft(draft);
+        if (draft !== queuedPromptParts(queued[index]).words.trim()) keepRetiredDraft(draft);
       }
       queued[index] = prompt;
     } else {
@@ -3315,6 +3354,8 @@ function markSessionEnded() {
   revealLayoutGate();
   layoutGateEscape?.end?.();
   postToFrame({ type: "lavish:setAnnotationMode", enabled: false });
+  // No reply comes after the end, so no sent note awaits one.
+  postQueuedAnchors();
   endedOverlay.hidden = false;
 }
 
@@ -4958,6 +4999,8 @@ events.set("agent-reply", (data) => {
 });
 events.set("chat-sync", (data) => {
   rememberChatAckIds(data.ack_ids);
+  const closed = parseChatRevision(data.closed_delivery_seq);
+  if (closed !== null) closedDeliverySeq = closed;
   syncChat(data.chat || [], data.chat_revision);
 });
 events.set("agent-presence", (data) => setAgentPresence(data.mode === "external-listener" ? "external" : data.state));

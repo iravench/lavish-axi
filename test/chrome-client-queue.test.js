@@ -19,7 +19,7 @@ const servedChromeIds = new Set(
 
 const SERVED_TAB_ICON = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>";
 
-/** @typedef {{ key: string, file: string, layoutGateEnabled?: boolean, layoutGateMaxHoldMs?: number, modeToggleHotkeyKey?: string, initialChat?: any[], initialChatAckIds?: string[], initialChatRevision?: number, initialLayoutWarnings?: any[], chromeLoadToken?: string, initialArtifactRevision?: number, initialArtifactLoadToken?: string, initialArtifactLoadSequence?: number, attachmentMaxBytes?: number, attachmentMaxCount?: number, attachmentAcceptedMime?: string[], initialEnded?: boolean, initialEndedBy?: string | null, revisionPalette?: { hex: string, borderStyle: string, pattern: string }[] }} HarnessSessionData */
+/** @typedef {{ key: string, file: string, layoutGateEnabled?: boolean, layoutGateMaxHoldMs?: number, modeToggleHotkeyKey?: string, initialChat?: any[], initialChatAckIds?: string[], initialChatRevision?: number, initialClosedDeliverySeq?: number, initialLayoutWarnings?: any[], chromeLoadToken?: string, initialArtifactRevision?: number, initialArtifactLoadToken?: string, initialArtifactLoadSequence?: number, attachmentMaxBytes?: number, attachmentMaxCount?: number, attachmentAcceptedMime?: string[], initialEnded?: boolean, initialEndedBy?: string | null, revisionPalette?: { hex: string, borderStyle: string, pattern: string }[] }} HarnessSessionData */
 /** @type {HarnessSessionData} */
 const defaultSessionData = {
   key: "abc",
@@ -8957,6 +8957,32 @@ test("a sent note's bubble shows the reviewer's words without the Context data",
   assert.doesNotMatch(html, /Context data|lavish-review/);
 });
 
+test("a note an artifact queued with data and no words says so, and survives an edit that adds none", async () => {
+  const chrome = await createChromeHarness();
+  queueHeadingNote(chrome, CONTEXT, "div#composer-2");
+  assert.match(chrome.element("queuedLog").innerHTML, /Page data only/);
+
+  chrome.element("queuedLog").dispatch("click", { target: queuedLogNode(["bubble", "queued"], 0) });
+  queuedLogKey(chrome, "Enter");
+
+  assert.deepEqual(
+    chrome.queued().map((prompt) => prompt.prompt),
+    [CONTEXT],
+  );
+});
+
+test("a composer message is the reviewer's own text, shown whole even where it reads like Context data", async () => {
+  const words = `Set the limit to:${CONTEXT}`;
+  const sent = { role: "user", kind: "message", text: words, at: "2026-12-04T00:00:00.000Z" };
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, initialChat: [sent] },
+    storedQueue: [{ uid: "", prompt: words, selector: "", tag: "message", text: "Freeform message" }],
+  });
+
+  assert.match(chatBubbles(chrome)[0].innerHTML, /Context data:/);
+  assert.match(chrome.element("queuedLog").innerHTML, /Context data:/);
+});
+
 test("words that merely end in a Context data line, with no JSON after it, stay whole", async () => {
   const chrome = await createChromeHarness();
   queueHeadingNote(chrome, "Rename this heading to:\n\nContext data:\nnot json");
@@ -9057,6 +9083,75 @@ test("a live agent reply tells the artifact, so it can take the reply in place w
   );
 });
 
+test("a sent note whose selector the transcript cut leads nowhere, rather than to a selector that matches nothing", async () => {
+  const cut = "x".repeat(511) + "\u2026";
+  const sent = {
+    role: "user",
+    kind: "annotation",
+    text: "Fix this cell",
+    anchor: { kind: "element", label: "<td>", excerpt: "42", selector: cut },
+    at: "2026-12-04T00:00:00.000Z",
+  };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [sent] } });
+  const [bubble] = chatBubbles(chrome);
+
+  chrome.element("chatLog").dispatch("click", { target: mountInBubble(bubble, "DIV", "bubble-text") });
+
+  assert.deepEqual(reveals(chrome), []);
+});
+
+test("a middle click on an in-artifact link is kept from opening the review in a second tab", async () => {
+  const reply = {
+    role: "agent",
+    text: "T8",
+    html: renderChatMarkdown("[T8](#thread-T8)"),
+    at: "2026-12-04T00:00:01.000Z",
+  };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [reply] } });
+  const [bubble] = chatBubbles(chrome);
+  let prevented = false;
+
+  chrome.element("chatLog").dispatch("auxclick", {
+    target: mountInBubble(bubble, "A", "artifact-link", { artifactTarget: "thread-T8" }),
+    preventDefault: () => (prevented = true),
+  });
+
+  assert.equal(prevented, true);
+});
+
+test("a reply that reaches this tab only through a sync tells the artifact once, after the anchors it settled", async () => {
+  const anchor = { kind: "element", label: "<p>", excerpt: "x", selector: "main > p" };
+  const sent = { role: "user", kind: "annotation", text: "Why?", anchor, at: "2026-12-04T00:00:00.000Z" };
+  const reply = { role: "agent", text: "Because.", at: "2026-12-04T00:00:01.000Z" };
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, initialChat: [sent], initialChatRevision: 1 },
+  });
+  const posts = () =>
+    chrome.postedToFrame
+      .filter((message) => message.type === "lavish:queuedAnchors" || message.type === "lavish:agentReply")
+      .map((message) => JSON.parse(JSON.stringify(message)));
+  const sync = (chat, revision) =>
+    chrome.eventSource().listeners.get("chat-sync")({ data: JSON.stringify({ chat, chat_revision: revision }) });
+  const done = { ...sent, delivered_at: "2026-12-04T00:00:00.500Z", delivered_seq: 1, done_at: reply.at };
+
+  sync([done, reply], 2);
+  await flushPromises();
+  sync([done, reply], 2);
+  await flushPromises();
+
+  assert.deepEqual(posts().slice(-2), [
+    { type: "lavish:queuedAnchors", selectors: [], awaitingReply: [] },
+    { type: "lavish:agentReply" },
+  ]);
+  assert.equal(posts().filter((message) => message.type === "lavish:agentReply").length, 1);
+
+  const next = { role: "agent", text: "And more.", at: "2026-12-04T00:00:02.000Z" };
+  chrome.eventSource().listeners.get("agent-reply")({ data: JSON.stringify(next) });
+  sync([done, reply, next], 3);
+  await flushPromises();
+  assert.equal(posts().filter((message) => message.type === "lavish:agentReply").length, 2);
+});
+
 test("cancelling an edit leaves the queued note untouched", async () => {
   const chrome = await createChromeHarness();
   queueHeadingNote(chrome);
@@ -9148,12 +9243,17 @@ test("a sent note moves from queued to awaiting a reply, never through neither, 
   });
 });
 
-test("only element-anchored sent notes without a Done stamp are listed as awaiting a reply", async () => {
+test("only element-anchored sent notes a reply may still stamp Done are listed as awaiting a reply", async () => {
   const element = (selector) => ({ kind: "element", label: "<p>", excerpt: "x", selector });
+  const delivered = (seq) => ({ delivered_at: "2026-12-04T08:00:00.000Z", delivered_seq: seq });
   const chrome = await createChromeHarness({
     sessionData: {
       ...defaultSessionData,
+      initialClosedDeliverySeq: 2,
       initialChat: [
+        { role: "user", kind: "annotation", text: "An ended round's", anchor: element("main > ol"), ...delivered(2) },
+        { role: "user", kind: "annotation", text: "This round's", anchor: element("main > dl"), ...delivered(3) },
+        { role: "user", kind: "annotation", text: "Cut", anchor: element("x".repeat(511) + "\u2026") },
         { role: "user", kind: "message", text: "A freeform message" },
         {
           role: "user",
@@ -9186,7 +9286,26 @@ test("only element-anchored sent notes without a Done stamp are listed as awaiti
   assert.deepEqual(queuedAnchorPosts(chrome).at(-1), {
     type: "lavish:queuedAnchors",
     selectors: [],
-    awaitingReply: ["main > ul"],
+    awaitingReply: ["main > dl", "main > ul"],
+  });
+});
+
+test("an ended session tells the artifact that no sent note awaits a reply any more", async () => {
+  const anchor = { kind: "element", label: "<p>", excerpt: "x", selector: "main > p" };
+  const chrome = await createChromeHarness({
+    sessionData: { ...defaultSessionData, initialChat: [{ role: "user", kind: "annotation", text: "Why?", anchor }] },
+  });
+  chrome.frame.dispatch("load");
+  await flushPromises();
+  assert.deepEqual(queuedAnchorPosts(chrome).at(-1).awaitingReply, ["main > p"]);
+
+  chrome.eventSource().listeners.get("ended")({ data: JSON.stringify({ ended_by: "agent" }) });
+  await flushPromises();
+
+  assert.deepEqual(queuedAnchorPosts(chrome).at(-1), {
+    type: "lavish:queuedAnchors",
+    selectors: [],
+    awaitingReply: [],
   });
 });
 
