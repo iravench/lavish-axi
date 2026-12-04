@@ -8923,6 +8923,52 @@ test("saving an edited queued note rewrites it in place and keeps its identity",
   assert.doesNotMatch(chrome.element("queuedLog").innerHTML, /queued-edit-input/);
 });
 
+// What an artifact's `queuePrompt(words, { data })` queues: the SDK appends the data as a JSON block.
+const CONTEXT = '\n\nContext data:\n{\n  "kind": "lavish-review",\n  "path": "math.ts",\n  "startLine": 2\n}';
+
+test("a queued note shows and edits only the reviewer's words, and an edit keeps its Context data for the agent", async () => {
+  const chrome = await createChromeHarness();
+  queueHeadingNote(chrome, `Why NaN?${CONTEXT}`, "div#composer-1");
+
+  assert.match(chrome.element("queuedLog").innerHTML, /Why NaN\?/);
+  assert.doesNotMatch(chrome.element("queuedLog").innerHTML, /Context data|lavish-review/);
+
+  chrome.element("queuedLog").dispatch("click", { target: queuedLogNode(["bubble", "queued"], 0) });
+  assert.match(chrome.element("queuedLog").innerHTML, /class="queued-edit-input"[^>]*>Why NaN\?</);
+  typeIntoQueuedEdit(chrome, "Why NaN, and not a throw?");
+  queuedLogKey(chrome, "Enter");
+
+  assert.deepEqual(
+    chrome.queued().map((prompt) => prompt.prompt),
+    [`Why NaN, and not a throw?${CONTEXT}`],
+  );
+  assert.doesNotMatch(chrome.element("queuedLog").innerHTML, /Context data/);
+});
+
+test("a sent note's bubble shows the reviewer's words without the Context data", async () => {
+  const sent = { role: "user", kind: "annotation", text: `Why NaN?${CONTEXT}`, at: "2026-12-04T00:00:00.000Z" };
+  const chrome = await createChromeHarness({ sessionData: { ...defaultSessionData, initialChat: [sent] } });
+
+  const html = chrome
+    .element("chatLog")
+    .children.map((child) => child.innerHTML)
+    .join("");
+  assert.match(html, /Why NaN\?/);
+  assert.doesNotMatch(html, /Context data|lavish-review/);
+});
+
+test("words that merely end in a Context data line, with no JSON after it, stay whole", async () => {
+  const chrome = await createChromeHarness();
+  queueHeadingNote(chrome, "Rename this heading to:\n\nContext data:\nnot json");
+
+  assert.match(chrome.element("queuedLog").innerHTML, /Context data:/);
+  chrome.element("queuedLog").dispatch("click", { target: queuedLogNode(["bubble", "queued"], 0) });
+  assert.match(
+    chrome.element("queuedLog").innerHTML,
+    /class="queued-edit-input"[^>]*>Rename this heading to:\n\nContext data:\nnot json</,
+  );
+});
+
 test("cancelling an edit leaves the queued note untouched", async () => {
   const chrome = await createChromeHarness();
   queueHeadingNote(chrome);

@@ -597,6 +597,27 @@ function attachmentOnlyText(entry) {
   return entry.tag === "message" || entry.kind === "message" ? "Image message" : "Image annotation";
 }
 
+// An artifact's `queuePrompt(text, { data })` reaches the agent as the reviewer's words followed by a
+// "Context data" block holding that data as JSON (artifact-sdk.js). The block is the artifact's
+// bookkeeping, not something the reviewer wrote: bubbles show the words alone, and an edit changes the
+// words and carries the block across unchanged, so the agent receives exactly what it always has.
+const CONTEXT_DATA_MARK = "\n\nContext data:\n";
+
+function splitContextData(text) {
+  const value = String(text || "");
+  const at = value.lastIndexOf(CONTEXT_DATA_MARK);
+  if (at === -1) return { words: value, context: "" };
+  try {
+    JSON.parse(value.slice(at + CONTEXT_DATA_MARK.length));
+  } catch {
+    // Words that merely mention the marker are the reviewer's own.
+    return { words: value, context: "" };
+  }
+  return { words: value.slice(0, at), context: value.slice(at) };
+}
+
+const promptWords = (text) => splitContextData(text).words;
+
 function userBubbleTextHtml(entry, text) {
   const displayText = String(text || attachmentOnlyText(entry));
   return displayText ? '<div class="bubble-text">' + escapeHtml(displayText) + "</div>" : "";
@@ -625,7 +646,7 @@ function queuedBubbleHtml(prompt, index) {
     REMOVE_ICON_SVG +
     "</button></small>" +
     anchorHtml(promptAnchor(prompt)) +
-    userBubbleTextHtml(prompt, prompt.prompt) +
+    userBubbleTextHtml(prompt, promptWords(prompt.prompt)) +
     bubbleAttachmentsHtml(prompt) +
     "</div>"
   );
@@ -968,7 +989,7 @@ function chatBubbleHtml(entry) {
   return (
     "<small>You</small>" +
     anchorHtml(entry.anchor) +
-    userBubbleTextHtml(entry, entry.text) +
+    userBubbleTextHtml(entry, promptWords(entry.text)) +
     bubbleAttachmentsHtml(entry, { openable: true }) +
     receiptHtml(entry)
   );
@@ -1626,7 +1647,7 @@ function editQueuedPrompt(index, { reveal = true } = {}) {
   // Moving to another note keeps what was typed into the first, the way leaving a field does.
   commitQueuedEdit();
   editingPromptId = id;
-  editingDraft = String(prompt.prompt || "");
+  editingDraft = promptWords(prompt.prompt);
   editFocusPending = true;
   revealConversation();
   render();
@@ -1652,7 +1673,7 @@ function commitQueuedEdit() {
     afterQueuedPromptRemoved();
   } else {
     // In place, not replaced: the send bookkeeping tracks notes by object identity.
-    prompt.prompt = text;
+    prompt.prompt = text + splitContextData(prompt.prompt).context;
     persistQueuedPrompts();
   }
   return true;
@@ -1796,7 +1817,7 @@ function enqueuePrompt(rawPrompt, /** @type {FeedbackPreparation | null} */ prep
       if (editingPromptId && promptIdentity(queued[index]) === editingPromptId) {
         const draft = editingDraft.trim();
         endQueuedEdit();
-        if (draft !== String(queued[index].prompt || "").trim()) keepRetiredDraft(draft);
+        if (draft !== promptWords(queued[index].prompt).trim()) keepRetiredDraft(draft);
       }
       queued[index] = prompt;
     } else {
